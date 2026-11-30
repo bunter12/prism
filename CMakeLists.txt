@@ -18,7 +18,9 @@ add_executable(prism src/main.cpp src/cli.cpp
     src/tui/keyboard.cpp
     src/tui/renderer.cpp
     src/formats/detector.cpp
-    src/formats/image.cpp)
+    src/formats/image.cpp
+    src/formats/archive.cpp
+    src/formats/tar.cpp)
 
 target_include_directories(prism PRIVATE
     include

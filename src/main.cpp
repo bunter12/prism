@@ -3,6 +3,7 @@
 #include "tui/tui_include.hpp"
 #include "formats/detector.hpp"
 #include "formats/image.hpp"
+#include "formats/archive.hpp"
 
 #include <iostream>
 #include <algorithm>
@@ -58,6 +59,25 @@ int main(int argc, char* argv[]) {
                     }
 
                     std::cout << "  ──────────────────────────────────────────────────\n\n";
+                    return 0;
+                }
+                
+                if (file_type == prism::formats::FileType::Tar) {
+                    auto entries = prism::formats::parse_tar(file.span());
+
+                    std::cout << "\n  📦 TAR Archive Inspector: " << file_display_name << "\n";
+                    std::cout << "  ──────────────────────────────────────────────────────────────\n";
+                    std::cout << std::format("  Total items: {} | Archive size: {} bytes\n\n", entries.size(), file.size());
+
+                    std::cout << std::format("  {:<8}  {:<12}  {}\n", "TYPE", "SIZE", "PATH");
+                    std::cout << "  ──────────────────────────────────────────────────────────────\n";
+
+                    for (const auto& item : entries) {
+                        std::string type_str = item.is_directory ? "<DIR>" : "<FILE>";
+                        std::string size_str = item.is_directory ? "-" : std::format("{} B", item.size);
+                        std::cout << std::format("  {:<8}  {:<12}  {}\n", type_str, size_str, item.path);
+                    }
+                    std::cout << "  ──────────────────────────────────────────────────────────────\n\n";
                     return 0;
                 }
 
