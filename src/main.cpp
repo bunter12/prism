@@ -62,29 +62,40 @@ int main(int argc, char* argv[]) {
                     return 0;
                 }
                 
-                if (file_type == prism::formats::FileType::Tar) {
-                    auto entries = prism::formats::parse_tar(file.span());
+                if (file_type == prism::formats::FileType::Tar || 
+                    file_type == prism::formats::FileType::Zip) {
+                    
+                    bool is_zip = (file_type == prism::formats::FileType::Zip);
+                    auto entries = is_zip ? prism::formats::parse_zip(file.span())
+                                          : prism::formats::parse_tar(file.span());
 
-                    std::cout << "\n  📦 TAR Archive Inspector: " << file_display_name << "\n";
-                    std::cout << "  ──────────────────────────────────────────────────────────────\n";
+                    std::cout << "\n  " << type_name << " Inspector: " << file_display_name << "\n";
+                    std::cout << "  ────────────────────────────────────────────────────────────────────────\n";
                     std::cout << std::format("  Total items: {} | Archive size: {} bytes\n\n", entries.size(), file.size());
 
-                    std::cout << std::format("  {:<8}  {:<12}  {}\n", "TYPE", "SIZE", "PATH");
-                    std::cout << "  ──────────────────────────────────────────────────────────────\n";
+                    if (is_zip) {
+                        std::cout << std::format("  {:<7} {:<10} {:<10} {:<9} {}\n", "TYPE", "SIZE", "PACKED", "METHOD", "PATH");
+                    } else {
+                        std::cout << std::format("  {:<7} {:<12} {}\n", "TYPE", "SIZE", "PATH");
+                    }
+                    std::cout << "  ────────────────────────────────────────────────────────────────────────\n";
 
                     for (const auto& item : entries) {
                         std::string type_str = item.is_directory ? "<DIR>" : "<FILE>";
                         std::string size_str = item.is_directory ? "-" : std::format("{} B", item.size);
-                        std::cout << std::format("  {:<8}  {:<12}  {}\n", type_str, size_str, item.path);
-                    }
-                    std::cout << "  ──────────────────────────────────────────────────────────────\n\n";
-                    return 0;
-                }
 
-                if (prism::formats::is_archive(file_type)) {
-                    std::cout << "📦 Detected " << type_name 
-                              << ": " << file_display_name << " (" << file.size() << " bytes)\n"
-                              << "Interactive Archive Tree View will be enabled in Phase 5!\n";
+                        if (is_zip) {
+                            std::string packed_str = item.is_directory ? "-" : std::format("{} B", item.compressed_size);
+                            std::string method_str = item.is_directory ? "-" : 
+                                                     (item.compression_method == 0 ? "Store" : 
+                                                     (item.compression_method == 8 ? "Deflate" : std::format("M:{}", item.compression_method)));
+                            std::cout << std::format("  {:<7} {:<10} {:<10} {:<9} {}\n", 
+                                                     type_str, size_str, packed_str, method_str, item.path);
+                        } else {
+                            std::cout << std::format("  {:<7} {:<12} {}\n", type_str, size_str, item.path);
+                        }
+                    }
+                    std::cout << "  ────────────────────────────────────────────────────────────────────────\n\n";
                     return 0;
                 }
 

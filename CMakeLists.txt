@@ -20,7 +20,8 @@ add_executable(prism src/main.cpp src/cli.cpp
     src/formats/detector.cpp
     src/formats/image.cpp
     src/formats/archive.cpp
-    src/formats/tar.cpp)
+    src/formats/tar.cpp
+    src/formats/zip.cpp)
 
 target_include_directories(prism PRIVATE
     include
