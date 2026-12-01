@@ -1,13 +1,211 @@
 #include "cli.hpp"
 #include "core/mapped_file.hpp"
 #include "tui/tui_include.hpp"
+#include "tui/archive_view.hpp"
 #include "formats/detector.hpp"
 #include "formats/image.hpp"
 #include "formats/archive.hpp"
 
-#include <iostream>
 #include <algorithm>
 #include <format>
+#include <iostream>
+#include <unistd.h>
+
+namespace {
+
+void run_text_pager(std::span<const uint8_t> data, std::string_view title) {
+    prism::tui::TextPager pager(data);
+    size_t top_line = 0;
+    size_t left_col = 0;
+
+    pager.render(top_line, left_col, title);
+
+    while (true) {
+        auto event = prism::tui::read_key();
+        auto term_size = prism::tui::get_terminal_size();
+        size_t content_rows = (term_size.rows > 1) ? term_size.rows - 1 : 1;
+        size_t max_top = pager.max_top_line(content_rows);
+
+        if (event.key == prism::tui::Key::Resize) {
+            top_line = std::min(top_line, max_top);
+            size_t max_col = pager.max_left_col(term_size.cols);
+            left_col = std::min(left_col, max_col);
+            pager.render(top_line, left_col, title);
+            continue;
+        }
+
+        if (event.is_char('q') || event.key == prism::tui::Key::Escape || event.key == prism::tui::Key::Backspace) {
+            break;
+        }
+
+        if (event.is_char('j') || event.key == prism::tui::Key::ArrowDown) {
+            if (top_line < max_top) {
+                ++top_line;
+                pager.render(top_line, left_col, title);
+            }
+        } else if (event.is_char('k') || event.key == prism::tui::Key::ArrowUp) {
+            if (top_line > 0) {
+                --top_line;
+                pager.render(top_line, left_col, title);
+            }
+        } else if (event.is_char('l') || event.key == prism::tui::Key::ArrowRight) {
+            size_t max_col = pager.max_left_col(term_size.cols);
+            if (left_col < max_col) {
+                left_col = std::min(left_col + 8, max_col);
+                pager.render(top_line, left_col, title);
+            }
+        } else if (event.is_char('h') || event.key == prism::tui::Key::ArrowLeft) {
+            left_col = (left_col >= 8) ? left_col - 8 : 0;
+            pager.render(top_line, left_col, title);
+        } else if (event.key == prism::tui::Key::PageDown || event.is_char(' ')) {
+            top_line = std::min(top_line + content_rows, max_top);
+            pager.render(top_line, left_col, title);
+        } else if (event.key == prism::tui::Key::PageUp) {
+            top_line = (top_line > content_rows) ? top_line - content_rows : 0;
+            pager.render(top_line, left_col, title);
+        } else if (event.is_char('g') || event.key == prism::tui::Key::Home) {
+            top_line = 0;
+            left_col = 0;
+            pager.render(top_line, left_col, title);
+        } else if (event.is_char('G') || event.key == prism::tui::Key::End) {
+            top_line = max_top;
+            pager.render(top_line, left_col, title);
+        }
+    }
+}
+
+void run_archive_explorer(std::span<const uint8_t> archive_data,
+                          std::span<const prism::formats::ArchiveEntry> entries,
+                          bool is_zip,
+                          std::string_view archive_name) {
+    prism::tui::ArchiveView view(entries, is_zip);
+    size_t selected = 0;
+    size_t top = 0;
+    std::string notice;
+
+    auto adjust_viewport = [&](size_t list_rows) {
+        size_t total = view.visible_count();
+        if (total == 0) {
+            selected = 0;
+            top = 0;
+            return;
+        }
+        if (selected >= total) {
+            selected = total - 1;
+        }
+        if (selected < top) {
+            top = selected;
+        } else if (list_rows > 0 && selected >= top + list_rows) {
+            top = selected - list_rows + 1;
+        }
+    };
+
+    view.render(selected, top, archive_name, notice);
+
+    while (true) {
+        auto event = prism::tui::read_key();
+        auto term_size = prism::tui::get_terminal_size();
+        size_t list_rows = (term_size.rows > 2) ? term_size.rows - 2 : 1;
+
+        if (event.key == prism::tui::Key::Resize) {
+            adjust_viewport(list_rows);
+            view.render(selected, top, archive_name, notice);
+            continue;
+        }
+
+        if (event.is_char('q') || event.key == prism::tui::Key::Escape) {
+            break;
+        }
+
+        notice.clear();
+        size_t total = view.visible_count();
+        if (total == 0) continue;
+
+        if (event.is_char('j') || event.key == prism::tui::Key::ArrowDown) {
+            if (selected + 1 < total) {
+                ++selected;
+                adjust_viewport(list_rows);
+                view.render(selected, top, archive_name);
+            }
+        } else if (event.is_char('k') || event.key == prism::tui::Key::ArrowUp) {
+            if (selected > 0) {
+                --selected;
+                adjust_viewport(list_rows);
+                view.render(selected, top, archive_name);
+            }
+        } else if (event.is_char('l') || event.key == prism::tui::Key::ArrowRight) {
+            if (view.expand(selected)) {
+                adjust_viewport(list_rows);
+                view.render(selected, top, archive_name);
+            }
+        } else if (event.is_char('h') || event.key == prism::tui::Key::ArrowLeft) {
+            if (auto new_sel = view.collapse_or_jump_parent(selected)) {
+                selected = *new_sel;
+                adjust_viewport(list_rows);
+                view.render(selected, top, archive_name);
+            }
+        } else if (event.key == prism::tui::Key::PageDown || event.is_char(' ')) {
+            selected = std::min(selected + list_rows, total - 1);
+            adjust_viewport(list_rows);
+            view.render(selected, top, archive_name);
+        } else if (event.key == prism::tui::Key::PageUp) {
+            selected = (selected > list_rows) ? selected - list_rows : 0;
+            adjust_viewport(list_rows);
+            view.render(selected, top, archive_name);
+        } else if (event.is_char('g') || event.key == prism::tui::Key::Home) {
+            selected = 0;
+            top = 0;
+            view.render(selected, top, archive_name);
+        } else if (event.is_char('G') || event.key == prism::tui::Key::End) {
+            selected = total - 1;
+            adjust_viewport(list_rows);
+            view.render(selected, top, archive_name);
+        } else if (event.key == prism::tui::Key::Enter) {
+            // Если выбрана папка — раскрываем/сворачиваем её!
+            if (view.is_directory(selected)) {
+                view.toggle_expand(selected);
+                adjust_viewport(list_rows);
+                view.render(selected, top, archive_name);
+                continue;
+            }
+
+            // Если выбран файл — открываем его прямо из памяти!
+            const auto* entry = view.entry_at(selected);
+            if (!entry) continue;
+
+            auto extracted = is_zip ? prism::formats::read_zip_entry(archive_data, *entry)
+                                    : prism::formats::read_tar_entry(archive_data, *entry);
+
+            if (!extracted) {
+                notice = "Cannot read entry (unsupported compression or corrupt)";
+                view.render(selected, top, archive_name, notice);
+                continue;
+            }
+
+            auto content = extracted->span();
+            auto inner_type = prism::formats::detect_file_type(content);
+
+            if (inner_type == prism::formats::FileType::PlainText) {
+                std::string inner_title = std::format("{} :: {}", archive_name, entry->path);
+                run_text_pager(content, inner_title);
+                view.render(selected, top, archive_name);
+            } else if (prism::formats::is_image(inner_type)) {
+                auto img = prism::formats::parse_image(content, inner_type);
+                notice = img ? std::format("[{}] {}x{} px ({:.1f} MP, {})",
+                                           img->format_name, img->width, img->height,
+                                           img->megapixels(), img->color_model)
+                             : "Image header unreadable";
+                view.render(selected, top, archive_name, notice);
+            } else {
+                notice = std::format("Binary entry [{}] ({} B) - text preview skipped",
+                                     prism::formats::file_type_to_string(inner_type),
+                                     content.size());
+                view.render(selected, top, archive_name, notice);
+            }
+        }
+    }
+}
+} // namespace
 
 int main(int argc, char* argv[]) {
     auto options = prism::cli::parse(argc, argv);
@@ -34,15 +232,16 @@ int main(int argc, char* argv[]) {
                     std::cout << "[File is completely empty]\n";
                     return 0;
                 }
-                
+
                 auto file_type = prism::formats::detect_file_type(file.span());
                 auto type_name = prism::formats::file_type_to_string(file_type);
                 std::string file_display_name = options.file_path.filename().string();
 
+                // 1. ИЗОБРАЖЕНИЯ -> инфо-карточка в stdout (без Alt Screen)
                 if (prism::formats::is_image(file_type)) {
                     auto img = prism::formats::parse_image(file.span(), file_type);
 
-                    std::cout << "\n prism Image Inspector\n";
+                    std::cout << "\n  💎 prism Image Inspector\n";
                     std::cout << "  ──────────────────────────────────────────────────\n";
                     std::cout << std::format("  File:         {}\n", file_display_name);
                     std::cout << std::format("  Format:       {}\n", img ? img->format_name : "Unknown Image");
@@ -61,116 +260,41 @@ int main(int argc, char* argv[]) {
                     std::cout << "  ──────────────────────────────────────────────────\n\n";
                     return 0;
                 }
-                
-                if (file_type == prism::formats::FileType::Tar || 
+
+                // 2. АРХИВЫ (TAR / ZIP) -> Интерактивный TUI-проводник!
+                if (file_type == prism::formats::FileType::Tar ||
                     file_type == prism::formats::FileType::Zip) {
-                    
                     bool is_zip = (file_type == prism::formats::FileType::Zip);
                     auto entries = is_zip ? prism::formats::parse_zip(file.span())
                                           : prism::formats::parse_tar(file.span());
 
-                    std::cout << "\n  " << type_name << " Inspector: " << file_display_name << "\n";
-                    std::cout << "  ────────────────────────────────────────────────────────────────────────\n";
-                    std::cout << std::format("  Total items: {} | Archive size: {} bytes\n\n", entries.size(), file.size());
+                    prism::tui::RawModeGuard guard;
+                    prism::tui::TextPager screen_ctrl(file.span());
+                    screen_ctrl.enter_alternate_screen();
 
-                    if (is_zip) {
-                        std::cout << std::format("  {:<7} {:<10} {:<10} {:<9} {}\n", "TYPE", "SIZE", "PACKED", "METHOD", "PATH");
-                    } else {
-                        std::cout << std::format("  {:<7} {:<12} {}\n", "TYPE", "SIZE", "PATH");
-                    }
-                    std::cout << "  ────────────────────────────────────────────────────────────────────────\n";
+                    std::string title = std::format("{} [{}]", file_display_name, type_name);
+                    run_archive_explorer(file.span(), entries, is_zip, title);
 
-                    for (const auto& item : entries) {
-                        std::string type_str = item.is_directory ? "<DIR>" : "<FILE>";
-                        std::string size_str = item.is_directory ? "-" : std::format("{} B", item.size);
-
-                        if (is_zip) {
-                            std::string packed_str = item.is_directory ? "-" : std::format("{} B", item.compressed_size);
-                            std::string method_str = item.is_directory ? "-" : 
-                                                     (item.compression_method == 0 ? "Store" : 
-                                                     (item.compression_method == 8 ? "Deflate" : std::format("M:{}", item.compression_method)));
-                            std::cout << std::format("  {:<7} {:<10} {:<10} {:<9} {}\n", 
-                                                     type_str, size_str, packed_str, method_str, item.path);
-                        } else {
-                            std::cout << std::format("  {:<7} {:<12} {}\n", type_str, size_str, item.path);
-                        }
-                    }
-                    std::cout << "  ────────────────────────────────────────────────────────────────────────\n\n";
+                    screen_ctrl.leave_alternate_screen();
                     return 0;
                 }
 
-                std::string title = std::format("{} [{}]", file_display_name, type_name);
-
-                prism::tui::RawModeGuard guard;
-                prism::tui::TextPager pager(file.span());
-                pager.enter_alternate_screen();
-
-                size_t top_line = 0;
-                size_t left_col = 0;
-                pager.render(top_line, left_col, title);
-
-                while (true) {
-                    auto event = prism::tui::read_key();
-                    auto term_size = prism::tui::get_terminal_size();
-                    size_t content_rows = (term_size.rows > 1) ? term_size.rows - 1 : 1;
-                    size_t max_top = pager.max_top_line(content_rows);
-
-                    if (event.key == prism::tui::Key::Resize) {
-                        top_line = std::min(top_line, max_top);
-                        size_t max_col = pager.max_left_col(term_size.cols);
-                        left_col = std::min(left_col, max_col);
-
-                        pager.render(top_line, left_col, title);
-                        continue;
-                    }
-                    
-                    if (event.is_char('q') || event.key == prism::tui::Key::Escape) {
-                        break;
-                    }
-
-                    if (event.is_char('j') || event.key == prism::tui::Key::ArrowDown) {
-                        if (top_line < max_top) {
-                            ++top_line;
-                            pager.render(top_line, left_col, title);
-                        }
-                    }
-                    else if (event.is_char('k') || event.key == prism::tui::Key::ArrowUp) {
-                        if (top_line > 0) {
-                            --top_line;
-                            pager.render(top_line, left_col, title);
-                        }
-                    }
-                    else if (event.is_char('l') || event.key == prism::tui::Key::ArrowRight) {
-                        size_t max_col = pager.max_left_col(term_size.cols);
-                        if (left_col < max_col) {
-                            left_col = std::min(left_col + 8, max_col);
-                            pager.render(top_line, left_col, title);
-                        }
-                    }
-                    else if (event.is_char('h') || event.key == prism::tui::Key::ArrowLeft) {
-                        left_col = (left_col >= 8) ? left_col - 8 : 0;
-                        pager.render(top_line, left_col, title);
-                    }
-                    else if (event.key == prism::tui::Key::PageDown || event.is_char(' ')) {
-                        top_line = std::min(top_line + content_rows, max_top);
-                        pager.render(top_line, left_col, title);
-                    }
-                    else if (event.key == prism::tui::Key::PageUp) {
-                        top_line = (top_line > content_rows) ? top_line - content_rows : 0;
-                        pager.render(top_line, left_col, title);
-                    }
-                    else if (event.is_char('g') || event.key == prism::tui::Key::Home) {
-                        top_line = 0;
-                        left_col = 0;
-                        pager.render(top_line, left_col, title);
-                    }
-                    else if (event.is_char('G') || event.key == prism::tui::Key::End) {
-                        top_line = max_top;
-                        pager.render(top_line, left_col, title);
-                    }
+                // 3. НЕИЗВЕСТНЫЕ БИНАРНИКИ (защита от порчи терминала)
+                if (file_type != prism::formats::FileType::PlainText) {
+                    std::cout << std::format("Binary file detected: {} [{}] ({} bytes)\n",
+                                             file_display_name, type_name, file.size());
+                    return 0;
                 }
 
-                pager.leave_alternate_screen();
+                // 4. ОБЫЧНЫЙ ТЕКСТ -> TextPager
+                std::string title = std::format("{} [{}]", file_display_name, type_name);
+                prism::tui::RawModeGuard guard;
+                prism::tui::TextPager screen_ctrl(file.span());
+                screen_ctrl.enter_alternate_screen();
+
+                run_text_pager(file.span(), title);
+
+                screen_ctrl.leave_alternate_screen();
 
             } catch (const std::exception& e) {
                 std::cerr << "Error: " << e.what() << "\n";

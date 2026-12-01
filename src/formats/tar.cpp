@@ -99,4 +99,17 @@ std::vector<ArchiveEntry> parse_tar(std::span<const uint8_t> data) {
     return entries;
 }
 
+std::optional<EntryData> read_tar_entry(std::span<const uint8_t> archive, const ArchiveEntry& entry) {
+    if (entry.is_directory) {
+        return std::nullopt;
+    }
+    if (entry.data_offset > archive.size() || entry.size > archive.size() - entry.data_offset) {
+        return std::nullopt;
+    }
+
+    EntryData result;
+    result.borrowed_view = archive.subspan(entry.data_offset, entry.size);
+    return result;
+}
+
 } // namespace prism::formats

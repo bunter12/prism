@@ -6,6 +6,7 @@ project(
     DESCRIPTION "High-performance zero-copy CLI archive and file inspector"
     LANGUAGES CXX
 )
+find_package(ZLIB REQUIRED)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +18,7 @@ add_executable(prism src/main.cpp src/cli.cpp
     src/tui/terminal_guard.cpp
     src/tui/keyboard.cpp
     src/tui/renderer.cpp
+    src/tui/archive_view.cpp
     src/formats/detector.cpp
     src/formats/image.cpp
     src/formats/archive.cpp
@@ -27,6 +29,8 @@ target_include_directories(prism PRIVATE
     include
     src
 )
+
+target_link_libraries(prism PRIVATE ZLIB::ZLIB)
 
 target_compile_options(prism PRIVATE
     -Wall

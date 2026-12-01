@@ -1,6 +1,8 @@
 #include "formats/archive.hpp"
+#include <optional>
 #include <sys/types.h>
 #include <algorithm>
+#include <zlib.h>
 
 namespace prism::formats {
 
@@ -115,4 +117,77 @@ std::vector<ArchiveEntry> parse_zip(std::span<const uint8_t> data){
     return entries;
 }
 
+std::optional<EntryData> read_zip_entry(std::span<const uint8_t> archive, const ArchiveEntry &entry){
+    constexpr uint32_t kLfhSignature    = 0x04034b50;
+    constexpr size_t   kMinLfhSize      = 30;
+    constexpr size_t   kMaxPreviewBytes = 128 * 1024 * 1024;
+
+    if (entry.is_directory) {
+        return std::nullopt;
+    }
+
+    if (entry.data_offset + kMinLfhSize > archive.size()) {
+        return std::nullopt;
+    }
+
+    const uint8_t* lfh = archive.data() + entry.data_offset;
+    if (read_le32(lfh) != kLfhSignature) {
+        return std::nullopt;
+    }
+
+    uint16_t lfh_name_len  = read_le16(lfh + 26);
+    uint16_t lfh_extra_len = read_le16(lfh + 28);
+    size_t payload_offset  = entry.data_offset + kMinLfhSize + lfh_name_len + lfh_extra_len;
+
+    if (payload_offset > archive.size() || entry.compressed_size > archive.size() - payload_offset) {
+        return std::nullopt;
+    }
+
+    if (entry.compression_method == 0) {
+        EntryData result;
+        result.borrowed_view = archive.subspan(payload_offset, entry.size);
+        return result;
+    }
+
+    if (entry.compression_method == 8) {
+        if (entry.size > kMaxPreviewBytes) {
+            return std::nullopt;
+        }
+
+        EntryData result;
+        result.owned_buffer.resize(entry.size);
+
+        if (entry.size == 0) {
+            return result;
+        }
+
+        z_stream strm{};
+        strm.zalloc = nullptr;
+        strm.zfree  = nullptr;
+        strm.opaque = nullptr;
+
+        if (inflateInit2(&strm, -MAX_WBITS) != Z_OK) {
+            return std::nullopt;
+        }
+
+        struct ZlibGuard {
+            z_stream* s;
+            ~ZlibGuard() { inflateEnd(s); }
+        } zguard{&strm};
+
+        const uint8_t* payload_ptr = archive.data() + payload_offset;
+        strm.next_in   = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(payload_ptr));
+        strm.avail_in  = static_cast<uInt>(entry.compressed_size);
+        strm.next_out  = reinterpret_cast<Bytef*>(result.owned_buffer.data());
+        strm.avail_out = static_cast<uInt>(result.owned_buffer.size());
+
+        int ret = inflate(&strm, Z_FINISH);
+        if (ret != Z_STREAM_END && ret != Z_OK) {
+            return std::nullopt;
+        }
+
+        return result;
+    }
+    return std::nullopt;
+}
 } // namespace prism::formats
