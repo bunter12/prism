@@ -1,6 +1,8 @@
 #include "engine/unpacker.hpp"
+#include "platform/fs_ops.hpp"
 
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -30,6 +32,27 @@ uint32_t read_le32(const uint8_t* ptr) noexcept {
            (static_cast<uint32_t>(ptr[1]) << 8) |
            (static_cast<uint32_t>(ptr[2]) << 16) |
            (static_cast<uint32_t>(ptr[3]) << 24);
+}
+
+constexpr size_t align_to_512(size_t n) noexcept {
+    return (n + 511) & ~static_cast<size_t>(511);
+}
+
+size_t compute_entry_end(std::span<const uint8_t> archive,
+                         const formats::ArchiveEntry& entry,
+                         bool is_zip) noexcept {
+    if (!is_zip) {
+        return std::min(archive.size(), entry.data_offset + align_to_512(entry.size));
+    }
+
+    if (entry.data_offset + kMinZipLfhSize > archive.size()) {
+        return entry.data_offset;
+    }
+    const uint8_t* lfh = archive.data() + entry.data_offset;
+    uint16_t lfh_name_len  = read_le16(lfh + 26);
+    uint16_t lfh_extra_len = read_le16(lfh + 28);
+    size_t end = entry.data_offset + kMinZipLfhSize + lfh_name_len + lfh_extra_len + entry.compressed_size;
+    return std::min(archive.size(), end);
 }
 
 struct OutFdGuard {
@@ -265,6 +288,7 @@ ExtractResult extract_zip_entry(std::span<const uint8_t> archive,
                 }
                 total_written += produced;
             }
+
             if (strm.avail_in == 0 && in_remaining == 0 && produced == 0 && ret != Z_STREAM_END) {
                 res.error = "Truncated deflate stream";
                 return res;
@@ -279,6 +303,84 @@ ExtractResult extract_zip_entry(std::span<const uint8_t> archive,
 
     res.error = std::format("Unsupported ZIP compression method: {}", entry.compression_method);
     return res;
+}
+
+InPlaceStats unpack_in_place(const std::filesystem::path& archive_path,
+                             std::span<const uint8_t> archive_data,
+                             std::span<const formats::ArchiveEntry> entries,
+                             bool is_zip,
+                             const std::filesystem::path& dest_dir) {
+    InPlaceStats stats;
+
+    int punch_fd = ::open(archive_path.c_str(), O_RDWR);
+    if (punch_fd < 0) {
+        stats.error = std::format("Cannot open archive for write (needed for --in-place): {}", std::strerror(errno));
+        return stats;
+    }
+    OutFdGuard punch_guard{punch_fd};
+
+    stats.fs_block_size = platform::get_fs_block_size(punch_fd);
+    stats.disk_bytes_before = platform::get_allocated_bytes(punch_fd);
+
+    std::vector<formats::ArchiveEntry> sorted(entries.begin(), entries.end());
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+        return a.data_offset < b.data_offset;
+    });
+
+    size_t punched_up_to = 0;
+
+    for (size_t i = 0; i < sorted.size(); ++i) {
+        const auto& entry = sorted[i];
+
+        if (entry.is_directory) {
+            auto safe_rel = sanitize_relative_path(entry.path);
+            if (safe_rel) {
+                std::error_code ec;
+                std::filesystem::create_directories(dest_dir / *safe_rel, ec);
+                ++stats.dirs_created;
+            }
+        } else {
+            auto res = is_zip
+                ? extract_zip_entry(archive_data, entry, dest_dir, true)
+                : extract_tar_entry(archive_data, entry, dest_dir, true);
+
+            if (!res.ok) {
+                stats.error = std::format("Failed on '{}': {}", entry.path, res.error);
+                stats.disk_bytes_after = platform::get_allocated_bytes(punch_fd);
+                return stats;
+            }
+            ++stats.files_extracted;
+        }
+
+        size_t entry_end = compute_entry_end(archive_data, entry, is_zip);
+        size_t safe_consumed_end = (i + 1 < sorted.size())
+            ? std::min(entry_end, sorted[i + 1].data_offset)
+            : archive_data.size();
+
+        size_t aligned_end = (safe_consumed_end / stats.fs_block_size) * stats.fs_block_size;
+
+        if (aligned_end > punched_up_to) {
+            size_t hole_len = aligned_end - punched_up_to;
+
+            #if defined(MADV_DONTNEED)
+            ::madvise(
+                const_cast<void*>(static_cast<const void*>(archive_data.data() + punched_up_to)),
+                hole_len,
+                MADV_DONTNEED
+            );
+            #endif
+
+            if (platform::punch_hole(punch_fd, static_cast<off_t>(punched_up_to), static_cast<off_t>(hole_len))) {
+                ++stats.punch_calls;
+                stats.bytes_punched += hole_len;
+            }
+            punched_up_to = aligned_end;
+        }
+    }
+
+    stats.disk_bytes_after = platform::get_allocated_bytes(punch_fd);
+    stats.ok = true;
+    return stats;
 }
 
 } // namespace prism::engine

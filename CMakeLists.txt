@@ -24,7 +24,9 @@ add_executable(prism src/main.cpp src/cli.cpp
     src/formats/archive.cpp
     src/formats/tar.cpp
     src/formats/zip.cpp
-    src/engine/unpacker.cpp)
+    src/engine/unpacker.cpp
+    src/platform/fs_ops.cpp
+    )
 
 target_include_directories(prism PRIVATE
     include

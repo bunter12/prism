@@ -1,16 +1,21 @@
 #include "cli.hpp"
 #include "core/mapped_file.hpp"
-#include "tui/tui_include.hpp"
-#include "tui/archive_view.hpp"
+#include "engine/unpacker.hpp"
+#include "formats/archive.hpp"
 #include "formats/detector.hpp"
 #include "formats/image.hpp"
-#include "formats/archive.hpp"
-#include "engine/unpacker.hpp"
+#include "tui/archive_view.hpp"
+#include "tui/tui_include.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <filesystem>
 #include <format>
 #include <iostream>
-#include <unistd.h>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
 
 namespace {
 
@@ -120,7 +125,9 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
 
         notice.clear();
         size_t total = view.visible_count();
-        if (total == 0) continue;
+        if (total == 0) {
+            continue;
+        }
 
         if (event.is_char('j') || event.key == prism::tui::Key::ArrowDown) {
             if (selected + 1 < total) {
@@ -163,7 +170,7 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
             view.render(selected, top, archive_name);
         } else if (event.is_char('e')) {
             if (view.is_directory(selected)) {
-                 notice = "Select a file to extract (use 'e' on a file)";
+                notice = "Select a file to extract (use 'e' on a file)";
                 view.render(selected, top, archive_name, notice);
                 continue;
             }
@@ -178,8 +185,8 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
 
             if (res.ok) {
                 notice = std::format("Extracted '{}' ({} B)",
-                                    res.output_path.filename().string(),
-                                    res.bytes_written);
+                                     res.output_path.filename().string(),
+                                     res.bytes_written);
             } else {
                 notice = std::format("Extract error: {}", res.error);
             }
@@ -192,12 +199,12 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
                 continue;
             }
 
-            // Если выбран файл — открываем его прямо из памяти!
             const auto* entry = view.entry_at(selected);
             if (!entry) continue;
 
-            auto extracted = is_zip ? prism::formats::read_zip_entry(archive_data, *entry)
-                                    : prism::formats::read_tar_entry(archive_data, *entry);
+            auto extracted = is_zip
+                ? prism::formats::read_zip_entry(archive_data, *entry)
+                : prism::formats::read_tar_entry(archive_data, *entry);
 
             if (!extracted) {
                 notice = "Cannot read entry (unsupported compression or corrupt)";
@@ -228,6 +235,7 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
         }
     }
 }
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -260,7 +268,14 @@ int main(int argc, char* argv[]) {
                 auto type_name = prism::formats::file_type_to_string(file_type);
                 std::string file_display_name = options.file_path.filename().string();
 
-                // 1. ИЗОБРАЖЕНИЯ -> инфо-карточка в stdout (без Alt Screen)
+                bool is_supported_archive = (file_type == prism::formats::FileType::Tar ||
+                                             file_type == prism::formats::FileType::Zip);
+
+                if (options.in_place && !is_supported_archive) {
+                    std::cerr << "Error: --in-place is only supported for TAR and ZIP archives.\n";
+                    return 1;
+                }
+
                 if (prism::formats::is_image(file_type)) {
                     auto img = prism::formats::parse_image(file.span(), file_type);
 
@@ -284,15 +299,59 @@ int main(int argc, char* argv[]) {
                     return 0;
                 }
 
-                // 2. АРХИВЫ (TAR / ZIP) -> Интерактивный TUI-проводник!
-                if (file_type == prism::formats::FileType::Tar ||
-                    file_type == prism::formats::FileType::Zip) {
+                if (is_supported_archive) {
                     bool is_zip = (file_type == prism::formats::FileType::Zip);
                     auto entries = is_zip ? prism::formats::parse_zip(file.span())
                                           : prism::formats::parse_tar(file.span());
 
+                    if (options.in_place) {
+                        auto dest_dir = std::filesystem::current_path() /
+                                        (options.file_path.stem().string() + "_unpacked");
+
+                        std::cout << "\n  ⚠️  WARNING: Destructive In-Place Unpacking Mode!\n";
+                        std::cout << "  ──────────────────────────────────────────────────────────\n";
+                        std::cout << std::format("  Archive:     {} ({} bytes)\n", file_display_name, file.size());
+                        std::cout << std::format("  Destination: {}\n", dest_dir.string());
+                        std::cout << "  Mode:        Blocks of the original archive will be DEALLOCATED\n"
+                                  << "               (hole-punched) on the fly to save disk space.\n"
+                                  << "               The original archive will be DESTROYED!\n";
+                        std::cout << "  ──────────────────────────────────────────────────────────\n";
+                        std::cout << "  Are you sure you want to continue? [y/N]: ";
+
+                        std::string confirm;
+                        std::getline(std::cin, confirm);
+                        if (confirm != "y" && confirm != "Y") {
+                            std::cout << "  Aborted. Archive was NOT modified.\n\n";
+                            return 0;
+                        }
+
+                        auto stats = prism::engine::unpack_in_place(
+                            options.file_path, file.span(), entries, is_zip, dest_dir
+                        );
+
+                        if (!stats.ok) {
+                            std::cerr << "\n  ❌ In-place unpack failed: " << stats.error << "\n\n";
+                            return 1;
+                        }
+
+                        size_t freed = (stats.disk_bytes_before > stats.disk_bytes_after)
+                                           ? (stats.disk_bytes_before - stats.disk_bytes_after)
+                                           : 0;
+
+                        std::cout << "\n  ✅ In-Place Unpacking Complete!\n";
+                        std::cout << "  ──────────────────────────────────────────────────────────\n";
+                        std::cout << std::format("  Files extracted:    {} (Dirs: {})\n", stats.files_extracted, stats.dirs_created);
+                        std::cout << std::format("  FS Block Size:      {} bytes\n", stats.fs_block_size);
+                        std::cout << std::format("  Hole-punch calls:   {}\n", stats.punch_calls);
+                        std::cout << std::format("  Disk usage BEFORE:  {} bytes\n", stats.disk_bytes_before);
+                        std::cout << std::format("  Disk usage AFTER:   {} bytes\n", stats.disk_bytes_after);
+                        std::cout << std::format("  Disk space freed:   {} bytes\n", freed);
+                        std::cout << "  ──────────────────────────────────────────────────────────\n\n";
+                        return 0;
+                    }
+
                     prism::tui::RawModeGuard guard;
-                    prism::tui::TextPager screen_ctrl(file.span());
+                    prism::tui::TextPager screen_ctrl({});
                     screen_ctrl.enter_alternate_screen();
 
                     std::string title = std::format("{} [{}]", file_display_name, type_name);
@@ -302,25 +361,42 @@ int main(int argc, char* argv[]) {
                     return 0;
                 }
 
-                // 3. НЕИЗВЕСТНЫЕ БИНАРНИКИ (защита от порчи терминала)
                 if (file_type != prism::formats::FileType::PlainText) {
                     std::cout << std::format("Binary file detected: {} [{}] ({} bytes)\n",
                                              file_display_name, type_name, file.size());
                     return 0;
                 }
 
-                // 4. ОБЫЧНЫЙ ТЕКСТ -> TextPager
                 std::string title = std::format("{} [{}]", file_display_name, type_name);
+
                 prism::tui::RawModeGuard guard;
-                prism::tui::TextPager screen_ctrl(file.span());
+                prism::tui::TextPager screen_ctrl({});
                 screen_ctrl.enter_alternate_screen();
 
                 run_text_pager(file.span(), title);
 
                 screen_ctrl.leave_alternate_screen();
 
+            } catch (const std::system_error& e) {
+                const auto code = e.code();
+
+                if (code == std::errc::permission_denied) {
+                    std::cerr << "Error: Permission denied. You do not have read access to '"
+                              << options.file_path.string() << "'.\n";
+                } else if (code == std::errc::no_such_file_or_directory) {
+                    std::cerr << "Error: File not found: '"
+                              << options.file_path.string() << "'.\n";
+                } else if (code == std::errc::is_a_directory) {
+                    std::cerr << "Error: '" << options.file_path.string()
+                              << "' is a directory, not a regular file.\n";
+                } else if (code == std::errc::inappropriate_io_control_operation) {
+                    std::cerr << "Error: prism requires an interactive terminal (TTY).\n";
+                } else {
+                    std::cerr << "System Error: " << e.what() << "\n";
+                }
+                return 1;
             } catch (const std::exception& e) {
-                std::cerr << "Error: " << e.what() << "\n";
+                std::cerr << "Fatal Error: " << e.what() << "\n";
                 return 1;
             }
             break;
