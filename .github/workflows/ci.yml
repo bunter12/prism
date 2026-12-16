@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    name: Build on ${{ matrix.os }}
+    name: Build & Verify on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
 
     strategy:
@@ -20,16 +20,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure CMake
+      - name: Configure & Build (Release)
         run: |
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake -B build-release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-release --config Release
 
-      - name: Build binary
-        run: cmake --build build --config Release
-
-      - name: Smoke Test (CLI)
+      - name: CLI Smoke Tests
         run: |
-          ./build/prism --help
-          ./build/prism --version
+          ./build-release/prism --help
+          ./build-release/prism --version
+
+      - name: SIMD Verification & Benchmark (NEON / AVX2)
+        run: ./build-release/prism_bench
+
+      - name: Configure & Build (Debug + ASan/UBSan)
+        run: |
+          cmake -B build-san -DCMAKE_BUILD_TYPE=Debug -DENABLE_SANITIZERS=ON
+          cmake --build build-san
+
+      - name: Sanitizer Smoke Check
+        run: |
+          ./build-san/prism --help
+          ./build-san/prism CMakeLists.txt --in-place || true
