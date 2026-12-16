@@ -90,6 +90,8 @@ prism/
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
+# Install globally to /usr/local/bin
+sudo cmake --install build
 ```
 
 ### Build with Sanitizers (ASan + UBSan)
