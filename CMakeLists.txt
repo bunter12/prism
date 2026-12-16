@@ -63,3 +63,8 @@ if(ENABLE_SANITIZERS)
     target_compile_options(prism PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(prism PRIVATE -fsanitize=address,undefined)
 endif()
+
+include(GNUInstallDirs)
+install(TARGETS prism
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
