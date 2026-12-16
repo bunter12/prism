@@ -318,7 +318,7 @@ void ArchiveView::render(size_t selected_row,
         status = std::format(" {} | {}", archive_name, notice);
     } else if (cols >= 78) {
         status = std::format(
-            " {} | {}/{} | Enter: open/toggle | h/l: fold | q: quit",
+            " {} | {}/{} | Enter: open | e: extract | h/l: fold | q: quit",
             archive_name,
             visible_rows_.empty() ? 0 : selected_row + 1,
             visible_rows_.size()

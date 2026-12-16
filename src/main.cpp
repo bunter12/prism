@@ -5,6 +5,7 @@
 #include "formats/detector.hpp"
 #include "formats/image.hpp"
 #include "formats/archive.hpp"
+#include "engine/unpacker.hpp"
 
 #include <algorithm>
 #include <format>
@@ -160,8 +161,30 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
             selected = total - 1;
             adjust_viewport(list_rows);
             view.render(selected, top, archive_name);
+        } else if (event.is_char('e')) {
+            if (view.is_directory(selected)) {
+                 notice = "Select a file to extract (use 'e' on a file)";
+                view.render(selected, top, archive_name, notice);
+                continue;
+            }
+
+            const auto* entry = view.entry_at(selected);
+            if (!entry) continue;
+
+            auto dest_dir = std::filesystem::current_path();
+            auto res = is_zip
+                ? prism::engine::extract_zip_entry(archive_data, *entry, dest_dir, false)
+                : prism::engine::extract_tar_entry(archive_data, *entry, dest_dir, false);
+
+            if (res.ok) {
+                notice = std::format("Extracted '{}' ({} B)",
+                                    res.output_path.filename().string(),
+                                    res.bytes_written);
+            } else {
+                notice = std::format("Extract error: {}", res.error);
+            }
+            view.render(selected, top, archive_name, notice);
         } else if (event.key == prism::tui::Key::Enter) {
-            // Если выбрана папка — раскрываем/сворачиваем её!
             if (view.is_directory(selected)) {
                 view.toggle_expand(selected);
                 adjust_viewport(list_rows);
