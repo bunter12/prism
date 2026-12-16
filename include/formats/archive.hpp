@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <span>
+#include <optional>
 
 namespace prism::formats {
 
