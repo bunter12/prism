@@ -1,4 +1,5 @@
 #include "formats/archive.hpp"
+#include <cstring>
 
 namespace prism::formats {
 
