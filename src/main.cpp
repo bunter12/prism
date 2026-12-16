@@ -5,6 +5,7 @@
 #include "formats/detector.hpp"
 #include "formats/image.hpp"
 #include "tui/archive_view.hpp"
+#include "tui/hex_view.hpp"
 #include "tui/tui_include.hpp"
 
 #include <algorithm>
@@ -76,6 +77,54 @@ void run_text_pager(std::span<const uint8_t> data, std::string_view title) {
         } else if (event.is_char('G') || event.key == prism::tui::Key::End) {
             top_line = max_top;
             pager.render(top_line, left_col, title);
+        }
+    }
+}
+
+void run_hex_viewer(std::span<const uint8_t> data, std::string_view title) {
+    prism::tui::HexView hex(data);
+    size_t top_row = 0;
+
+    hex.render(top_row, title);
+
+    while (true) {
+        auto event = prism::tui::read_key();
+        auto term_size = prism::tui::get_terminal_size();
+        size_t content_rows = (term_size.rows > 2) ? term_size.rows - 2 : 1;
+        size_t max_top = hex.max_top_row(content_rows);
+
+        if (event.key == prism::tui::Key::Resize) {
+            top_row = std::min(top_row, max_top);
+            hex.render(top_row, title);
+            continue;
+        }
+
+        if (event.is_char('q') || event.key == prism::tui::Key::Escape || event.key == prism::tui::Key::Backspace) {
+            break;
+        }
+
+        if (event.is_char('j') || event.key == prism::tui::Key::ArrowDown) {
+            if (top_row < max_top) {
+                ++top_row;
+                hex.render(top_row, title);
+            }
+        } else if (event.is_char('k') || event.key == prism::tui::Key::ArrowUp) {
+            if (top_row > 0) {
+                --top_row;
+                hex.render(top_row, title);
+            }
+        } else if (event.key == prism::tui::Key::PageDown || event.is_char(' ')) {
+            top_row = std::min(top_row + content_rows, max_top);
+            hex.render(top_row, title);
+        } else if (event.key == prism::tui::Key::PageUp) {
+            top_row = (top_row > content_rows) ? top_row - content_rows : 0;
+            hex.render(top_row, title);
+        } else if (event.is_char('g') || event.key == prism::tui::Key::Home) {
+            top_row = 0;
+            hex.render(top_row, title);
+        } else if (event.is_char('G') || event.key == prism::tui::Key::End) {
+            top_row = max_top;
+            hex.render(top_row, title);
         }
     }
 }
@@ -191,6 +240,29 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
                 notice = std::format("Extract error: {}", res.error);
             }
             view.render(selected, top, archive_name, notice);
+        } else if (event.is_char('x')) {
+            if (view.is_directory(selected)) {
+                notice = "Select a file to inspect in Hex";
+                view.render(selected, top, archive_name, notice);
+                continue;
+            }
+
+            const auto* entry = view.entry_at(selected);
+            if (!entry) continue;
+
+            auto extracted = is_zip
+                ? prism::formats::read_zip_entry(archive_data, *entry)
+                : prism::formats::read_tar_entry(archive_data, *entry);
+
+            if (!extracted) {
+                notice = "Cannot read entry (unsupported compression or corrupt)";
+                view.render(selected, top, archive_name, notice);
+                continue;
+            }
+
+            std::string inner_title = std::format("{} :: {}", archive_name, entry->path);
+            run_hex_viewer(extracted->span(), inner_title);
+            view.render(selected, top, archive_name);
         } else if (event.key == prism::tui::Key::Enter) {
             if (view.is_directory(selected)) {
                 view.toggle_expand(selected);
@@ -214,9 +286,9 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
 
             auto content = extracted->span();
             auto inner_type = prism::formats::detect_file_type(content);
+            std::string inner_title = std::format("{} :: {}", archive_name, entry->path);
 
             if (inner_type == prism::formats::FileType::PlainText) {
-                std::string inner_title = std::format("{} :: {}", archive_name, entry->path);
                 run_text_pager(content, inner_title);
                 view.render(selected, top, archive_name);
             } else if (prism::formats::is_image(inner_type)) {
@@ -227,10 +299,8 @@ void run_archive_explorer(std::span<const uint8_t> archive_data,
                              : "Image header unreadable";
                 view.render(selected, top, archive_name, notice);
             } else {
-                notice = std::format("Binary entry [{}] ({} B) - text preview skipped",
-                                     prism::formats::file_type_to_string(inner_type),
-                                     content.size());
-                view.render(selected, top, archive_name, notice);
+                run_hex_viewer(content, inner_title);
+                view.render(selected, top, archive_name);
             }
         }
     }
@@ -274,6 +344,18 @@ int main(int argc, char* argv[]) {
                 if (options.in_place && !is_supported_archive) {
                     std::cerr << "Error: --in-place is only supported for TAR and ZIP archives.\n";
                     return 1;
+                }
+
+                if (options.hex_mode) {
+                    std::string title = std::format("{} [{}]", file_display_name, type_name);
+                    prism::tui::RawModeGuard guard;
+                    prism::tui::TextPager screen_ctrl({});
+                    screen_ctrl.enter_alternate_screen();
+
+                    run_hex_viewer(file.span(), title);
+
+                    screen_ctrl.leave_alternate_screen();
+                    return 0;
                 }
 
                 if (prism::formats::is_image(file_type)) {
@@ -362,8 +444,14 @@ int main(int argc, char* argv[]) {
                 }
 
                 if (file_type != prism::formats::FileType::PlainText) {
-                    std::cout << std::format("Binary file detected: {} [{}] ({} bytes)\n",
-                                             file_display_name, type_name, file.size());
+                    std::string title = std::format("{} [{}]", file_display_name, type_name);
+                    prism::tui::RawModeGuard guard;
+                    prism::tui::TextPager screen_ctrl({});
+                    screen_ctrl.enter_alternate_screen();
+
+                    run_hex_viewer(file.span(), title);
+
+                    screen_ctrl.leave_alternate_screen();
                     return 0;
                 }
 

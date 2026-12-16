@@ -26,7 +26,18 @@ add_executable(prism src/main.cpp src/cli.cpp
     src/formats/zip.cpp
     src/engine/unpacker.cpp
     src/platform/fs_ops.cpp
+    src/simd/newline.cpp
+    src/tui/hex_view.cpp
     )
+
+add_executable(prism_bench
+    tests/bench_simd.cpp
+    src/simd/newline.cpp
+)
+target_include_directories(prism_bench PRIVATE include src)
+target_compile_options(prism_bench PRIVATE
+    -Wall -Wextra -Wpedantic -Wshadow -Wold-style-cast -Wconversion
+)
 
 target_include_directories(prism PRIVATE
     include

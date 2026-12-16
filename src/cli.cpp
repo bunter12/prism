@@ -24,7 +24,7 @@ namespace prism::cli {
             } else if (arg == "--version" || arg == "-v") {
                 options.action = Action::PrintVersion;
                 return options;
-            } else if (arg == "--hex") {
+            } else if (arg == "-x" || arg == "--hex") {
                 options.hex_mode = true;
             } else if (arg == "--in-place") {
                 options.in_place = true;
@@ -57,7 +57,7 @@ namespace prism::cli {
                   << "Options:\n"
                   << "  --help, -h       Show this help message\n"
                   << "  --version, -v    Show version information\n"
-                  << "  --hex            Enable hex mode\n"
+                  << "  --hex, -x        Enable hex mode\n"
                   << "  --in-place       Modify the file in place\n";
     }
 

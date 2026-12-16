@@ -3,6 +3,8 @@
 #include <unistd.h>
 #include <string>
 #include <format>
+#include "simd/newline.hpp"
+
 namespace prism::tui {
 
 namespace {
@@ -37,27 +39,7 @@ TextPager::TextPager(const std::span<const uint8_t> data) : data_(data) {
 }
 
 void TextPager::build_line_index() {
-    line_offsets_.clear();
-    max_line_len_ = 0;
-    if (data_.empty()) return;
-
-    line_offsets_.push_back(0); 
-
-    size_t line_start = 0;
-    for (size_t i = 0; i < data_.size(); ++i) {
-        if (data_[i] == '\n') {
-            size_t len = (i > line_start && data_[i - 1] == '\r') ? (i - 1 - line_start) : (i - line_start);
-            max_line_len_ = std::max(max_line_len_, len);
-
-            if ((i + 1) < data_.size()) {
-                line_offsets_.push_back(i + 1);
-                line_start = i + 1;
-            }
-        }
-    }
-    if (line_start < data_.size()) {
-        max_line_len_ = std::max(max_line_len_, data_.size() - line_start);
-    }
+    prism::simd::index_lines_simd(data_, line_offsets_, max_line_len_);
 }
 
 std::string_view TextPager::get_line(size_t line_index) const noexcept {
