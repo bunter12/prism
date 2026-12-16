@@ -12,8 +12,8 @@ struct ArchiveEntry {
     size_t size{0};
     size_t compressed_size{0};
     size_t data_offset{0};
-    bool is_directory{false};
     uint16_t compression_method{0};
+    bool is_directory{false};
 };
 
 struct EntryData{
